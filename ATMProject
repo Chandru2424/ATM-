@@ -1,0 +1,356 @@
+# ATM Project — Professional (Core Java + JDBC)
+
+This repository contains a clean, interview-ready **Core Java + JDBC** ATM project. It is split into simple layers (DB util, DAO, service, and console UI). The code is designed for clarity, safety (PreparedStatement), and easy extension.
+
+---
+
+## What you will find here
+
+1. `DBUtil.java` — Database connection utility.
+2. `models/Account.java` — Account model class.
+3. `dao/AccountDAO.java` — Data access methods for accounts and mini-statements.
+4. `service/ATMService.java` — Business logic (deposit, withdraw, balance, pin change, mini statement).
+5. `App.java` — Console-based main program (user interactions).
+6. `schema.sql` — SQL script to create required tables and sample data.
+
+---
+
+## How to use
+1. Create MySQL database `atmproject` and run `schema.sql` to create tables and sample data.
+2. Update DB credentials in `DBUtil.java`.
+3. Compile:
+   ```bash
+   javac -d out src/**/*.java
+   ```
+4. Run:
+   ```bash
+   java -cp out App
+   ```
+
+---
+
+## schema.sql
+```sql
+CREATE DATABASE IF NOT EXISTS atmproject;
+USE atmproject;
+
+CREATE TABLE IF NOT EXISTS accounts (
+  acc_no VARCHAR(30) PRIMARY KEY,
+  name VARCHAR(100) NOT NULL,
+  pin INT NOT NULL,
+  balance DOUBLE DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS ministatement (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  acc_no VARCHAR(30),
+  type VARCHAR(50),
+  amount DOUBLE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (acc_no) REFERENCES accounts(acc_no)
+);
+
+-- sample data
+INSERT INTO accounts(acc_no, name, pin, balance) VALUES
+('ACC1001','Chandru',1234,25000),
+('ACC1002','Test User',1111,5000);
+```
+
+---
+
+## Source Code
+
+Below are the Java source files. Put them under `src/` with package names as shown.
+
+---
+
+```java
+// src/DBUtil.java
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+
+public class DBUtil {
+    private static final String URL = "jdbc:mysql://localhost:3306/atmproject?serverTimezone=UTC";
+    private static final String USER = "root";
+    private static final String PASS = "Naveen@24"; // change this
+
+    static {
+        try {
+            Class.forName("com.mysql.cj.jdbc.Driver");
+        } catch (ClassNotFoundException e) {
+            throw new RuntimeException("MySQL Driver not found", e);
+        }
+    }
+
+    public static Connection getConnection() throws SQLException {
+        return DriverManager.getConnection(URL, USER, PASS);
+    }
+}
+```
+
+```java
+// src/models/Account.java
+package models;
+
+public class Account {
+    private String accNo;
+    private String name;
+    private int pin;
+    private double balance;
+
+    public Account(String accNo, String name, int pin, double balance) {
+        this.accNo = accNo;
+        this.name = name;
+        this.pin = pin;
+        this.balance = balance;
+    }
+
+    public String getAccNo() { return accNo; }
+    public String getName() { return name; }
+    public int getPin() { return pin; }
+    public double getBalance() { return balance; }
+
+    public void setPin(int pin) { this.pin = pin; }
+    public void setBalance(double balance) { this.balance = balance; }
+}
+```
+
+```java
+// src/dao/AccountDAO.java
+package dao;
+
+import models.Account;
+import java.sql.*;
+import java.util.ArrayList;
+import java.util.List;
+
+public class AccountDAO {
+
+    public Account findByAccNo(String accNo) throws SQLException {
+        String sql = "SELECT acc_no, name, pin, balance FROM accounts WHERE acc_no = ?";
+        try (Connection c = DBUtil.getConnection(); PreparedStatement p = c.prepareStatement(sql)) {
+            p.setString(1, accNo);
+            try (ResultSet r = p.executeQuery()) {
+                if (r.next()) {
+                    return new Account(r.getString(1), r.getString(2), r.getInt(3), r.getDouble(4));
+                }
+            }
+        }
+        return null;
+    }
+
+    public boolean verifyPin(String accNo, int pin) throws SQLException {
+        String sql = "SELECT 1 FROM accounts WHERE acc_no = ? AND pin = ?";
+        try (Connection c = DBUtil.getConnection(); PreparedStatement p = c.prepareStatement(sql)) {
+            p.setString(1, accNo);
+            p.setInt(2, pin);
+            try (ResultSet r = p.executeQuery()) {
+                return r.next();
+            }
+        }
+    }
+
+    public void updateBalance(String accNo, double newBalance) throws SQLException {
+        String sql = "UPDATE accounts SET balance = ? WHERE acc_no = ?";
+        try (Connection c = DBUtil.getConnection(); PreparedStatement p = c.prepareStatement(sql)) {
+            p.setDouble(1, newBalance);
+            p.setString(2, accNo);
+            p.executeUpdate();
+        }
+    }
+
+    public void updatePin(String accNo, int newPin) throws SQLException {
+        String sql = "UPDATE accounts SET pin = ? WHERE acc_no = ?";
+        try (Connection c = DBUtil.getConnection(); PreparedStatement p = c.prepareStatement(sql)) {
+            p.setInt(1, newPin);
+            p.setString(2, accNo);
+            p.executeUpdate();
+        }
+    }
+
+    public void saveTransaction(String accNo, String type, double amount) throws SQLException {
+        String sql = "INSERT INTO ministatement(acc_no,type,amount) VALUES (?,?,?)";
+        try (Connection c = DBUtil.getConnection(); PreparedStatement p = c.prepareStatement(sql)) {
+            p.setString(1, accNo);
+            p.setString(2, type);
+            p.setDouble(3, amount);
+            p.executeUpdate();
+        }
+    }
+
+    public List<String> getMiniStatement(String accNo, int limit) throws SQLException {
+        String sql = "SELECT type, amount, created_at FROM ministatement WHERE acc_no = ? ORDER BY id DESC LIMIT ?";
+        List<String> list = new ArrayList<>();
+        try (Connection c = DBUtil.getConnection(); PreparedStatement p = c.prepareStatement(sql)) {
+            p.setString(1, accNo);
+            p.setInt(2, limit);
+            try (ResultSet r = p.executeQuery()) {
+                while (r.next()) {
+                    list.add(String.format("%s : %.2f | %s", r.getString(1), r.getDouble(2), r.getTimestamp(3)));
+                }
+            }
+        }
+        return list;
+    }
+}
+```
+
+```java
+// src/service/ATMService.java
+package service;
+
+import dao.AccountDAO;
+import models.Account;
+
+import java.sql.SQLException;
+import java.util.List;
+
+public class ATMService {
+    private final AccountDAO dao = new AccountDAO();
+
+    public Account loadAccount(String accNo) throws SQLException {
+        return dao.findByAccNo(accNo);
+    }
+
+    public boolean checkPin(String accNo, int pin) throws SQLException {
+        return dao.verifyPin(accNo, pin);
+    }
+
+    public double getBalance(String accNo) throws SQLException {
+        Account a = dao.findByAccNo(accNo);
+        return a == null ? 0 : a.getBalance();
+    }
+
+    public boolean deposit(String accNo, double amount) throws SQLException {
+        if (amount <= 0) return false;
+        double bal = getBalance(accNo) + amount;
+        dao.updateBalance(accNo, bal);
+        dao.saveTransaction(accNo, "Deposit", amount);
+        return true;
+    }
+
+    public boolean withdraw(String accNo, double amount) throws SQLException {
+        double bal = getBalance(accNo);
+        if (amount <= 0 || bal - amount < 5000) return false;
+        bal -= amount;
+        dao.updateBalance(accNo, bal);
+        dao.saveTransaction(accNo, "Withdrawal", amount);
+        return true;
+    }
+
+    public boolean changePin(String accNo, int newPin) throws SQLException {
+        dao.updatePin(accNo, newPin);
+        return true;
+    }
+
+    public List<String> miniStatement(String accNo, int limit) throws SQLException {
+        return dao.getMiniStatement(accNo, limit);
+    }
+}
+```
+
+```java
+// src/App.java
+import service.ATMService;
+import models.Account;
+
+import java.util.List;
+import java.util.Scanner;
+
+public class App {
+    private static final Scanner sc = new Scanner(System.in);
+    private static final ATMService atm = new ATMService();
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("=== Welcome to Simple ATM ===");
+        System.out.print("Enter Account Number: ");
+        String acc = sc.nextLine().trim();
+
+        Account account = atm.loadAccount(acc);
+        if (account == null) {
+            System.out.println("Account Not Found!");
+            return;
+        }
+
+        while (true) {
+            System.out.println("
+1. Deposit
+2. Withdraw
+3. Balance Enquiry
+4. Mini Statement
+5. Change PIN
+0. Exit");
+            System.out.print("Enter choice: ");
+            int ch = Integer.parseInt(sc.nextLine());
+            switch (ch) {
+                case 1:
+                    System.out.print("Enter PIN: ");
+                    int p1 = Integer.parseInt(sc.nextLine());
+                    if (!atm.checkPin(acc, p1)) { System.out.println("Invalid PIN"); break; }
+                    System.out.print("Enter deposit amount: ");
+                    double d = Double.parseDouble(sc.nextLine());
+                    if (atm.deposit(acc, d)) System.out.println("Deposit successful. New Balance: " + atm.getBalance(acc));
+                    else System.out.println("Deposit failed");
+                    break;
+                case 2:
+                    System.out.print("Enter PIN: ");
+                    int p2 = Integer.parseInt(sc.nextLine());
+                    if (!atm.checkPin(acc, p2)) { System.out.println("Invalid PIN"); break; }
+                    System.out.print("Enter withdraw amount: ");
+                    double w = Double.parseDouble(sc.nextLine());
+                    if (atm.withdraw(acc, w)) System.out.println("Withdrawal successful. New Balance: " + atm.getBalance(acc));
+                    else System.out.println("Withdrawal failed. Check minimum balance");
+                    break;
+                case 3:
+                    System.out.print("Enter PIN: ");
+                    int p3 = Integer.parseInt(sc.nextLine());
+                    if (!atm.checkPin(acc, p3)) { System.out.println("Invalid PIN"); break; }
+                    System.out.println("Balance: " + atm.getBalance(acc));
+                    break;
+                case 4:
+                    System.out.print("Enter PIN: ");
+                    int p4 = Integer.parseInt(sc.nextLine());
+                    if (!atm.checkPin(acc, p4)) { System.out.println("Invalid PIN"); break; }
+                    List<String> mini = atm.miniStatement(acc, 5);
+                    mini.forEach(System.out::println);
+                    break;
+                case 5:
+                    System.out.print("Enter PIN: ");
+                    int p5 = Integer.parseInt(sc.nextLine());
+                    if (!atm.checkPin(acc, p5)) { System.out.println("Invalid PIN"); break; }
+                    System.out.print("Enter new PIN: ");
+                    int np = Integer.parseInt(sc.nextLine());
+                    System.out.print("Confirm PIN: ");
+                    int cp = Integer.parseInt(sc.nextLine());
+                    if (np == cp) { atm.changePin(acc, np); System.out.println("PIN updated"); } else System.out.println("PIN mismatch");
+                    break;
+                case 0:
+                    System.out.println("Thank you");
+                    return;
+                default:
+                    System.out.println("Invalid choice");
+            }
+        }
+    }
+}
+```
+
+---
+
+## Notes & Interview Talking Points (10/10)
+- Use **PreparedStatement** to avoid SQL injection. (Done)
+- Use **DAO** to separate DB logic from business logic. (Done)
+- Keep **single responsibility** per class. (Done)
+- Mention in interview: how transactions and rollbacks would be handled (use `Connection#setAutoCommit(false)` in future for multi-step updates).
+- For production: move to **connection pool** (HikariCP) and to **Spring Boot** later.
+
+---
+
+If you want, I can now:
+1) Generate a ZIP with these files and a README.
+2) Convert one file into runnable JAR (I can give you exact `javac` and `jar` commands). 
+3) Add unit tests or sample SQL data.
+
+அடுத்தது என்ன பண்ணணும்?"
